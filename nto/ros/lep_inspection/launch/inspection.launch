@@ -1,0 +1,9 @@
+<launch>
+  <node pkg="lep_inspection"
+        type="lep_inspection_node.py"
+        name="lep_inspection_node"
+        output="screen"
+        respawn="false">
+    <rosparam command="load" file="$(find lep_inspection)/config/inspection.yaml" />
+  </node>
+</launch>
