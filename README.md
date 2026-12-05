@@ -52,7 +52,7 @@
 
 ```bash
 cd ~
-git clone <URL_ВАШЕГО_РЕПОЗИТОРИЯ> nto-flying-robotics
+git clone https://github.com/Olimpic-educate/NTO2026.git nto-flying-robotics
 ```
 
 Если репозиторий уже клонирован, вместо `git clone` выполните:
