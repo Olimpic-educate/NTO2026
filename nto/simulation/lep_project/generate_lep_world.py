@@ -1,446 +1,139 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Генератор случайного мира с опорами ЛЭП для Gazebo (НТО, задание А).
-Запуск: python3 generate_lep_world.py --seed 42
-Выход:  lep_world.sdf + world_description.json (эталонное описание для проверки).
-"""
-import argparse, json, math, random
+"""Deterministic geometry, randomized placements and colors; no ROS dependency."""
+import argparse
+import json
+import math
+import random
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
-# ================== НАСТРОЙКИ ==================
-SUPPORT_MESH   = "/home/clover/lep_project/models/support.stl"
-INSULATOR_MESH = "/home/clover/lep_project/models/insulator.stl"
-MESH_SCALE     = "0.001 0.001 0.001"          # "0.001 0.001 0.001", если STL в миллиметрах
+MAP_HALF = 7.0
+SUPPORT_LIMIT = 4.8
+PLATE_HEIGHT = .6
+PLATE_SURFACE = .235
+COLORS = {'black': ((.025,.025,.025,1), 'Исправен'), 'brown': ((.48,.24,.075,1), 'Износ'), 'red': ((.85,.035,.035,1), 'Дефект')}
+GRAY = (.48,.49,.51,1)
+# Local +X follows line, front normal -X; front-view right = -Y.
+OFFSETS = {1:(0,-.6,1.2), 2:(0,.6,1.2), 3:(0,.6,.9), 4:(0,-.6,.9)}
 
-MAP_SIZE   = 12.0                 # сторона квадратной карты ArUco, м
-MAP_MARGIN = 1.0                  # запас от края карты
+def fmt(v): return ' '.join(f'{x:.8f}' for x in v)
+def add(p, tag, value=None, **attrs):
+    n = ET.SubElement(p, tag, attrs)
+    if value is not None: n.text = str(value)
+    return n
 
-TRAVERSE_Z   = (1.2, 0.9)         # высоты верхнего и нижнего ярусов траверс
-CONSOLE_HALF = 0.497                # концы консолей на +/-0.6 м (между концами 1.2 м)
-INS_LEN      = 0.183              # длина подвесного изолятора
+def model(world, name, pose=(0,0,0,0,0,0)):
+    m=add(world,'model',name=name); add(m,'static','true'); add(m,'pose',fmt(pose)); return add(m,'link',name='body')
 
-WIRE_R    = 0.004                 # радиус провода, м
-WIRE_SAG  = 0.05                 # провис, доля пролёта (0.0 — прямые провода)
-WIRE_SEG  = 8                     # сегментов на провод
+def shape(link,name,pose,kind,dimensions,color=GRAY,collision=True):
+    for tag in ('visual','collision') if collision else ('visual',):
+        n=add(link,tag,name=name); add(n,'pose',fmt(pose)); g=add(add(n,'geometry'),kind)
+        for k,v in dimensions.items(): add(g,k,v)
+        if tag=='visual':
+            mat=add(n,'material'); add(mat,'ambient',fmt(color)); add(mat,'diffuse',fmt(color)); add(mat,'specular','0.08 0.08 0.08 1')
 
-# Позиции изоляторов в системе опоры (X вдоль линии, Y поперёк, Z вверх).
-# Лицевая сторона (с табличкой) смотрит вдоль -X.
-# При взгляде на лицевую сторону: 1 — верхняя правая, 2 — верхняя левая,
-# 3 — нижняя левая, 4 — нижняя правая. z = высота ЦЕНТРА изолятора.
-UPPER_HALF = 0.646   # конец верхней траверсы: 456.7·√2 мм
-LOWER_HALF = 0.703   # конец нижней траверсы: 496.9·√2 мм
+def box(link,name,center,size,color=GRAY,collision=True):
+    shape(link,name,(*center,0,0,0),'box',{'size':fmt(size)},color,collision)
 
-INSULATOR_OFFSETS = {
-    "1": (-UPPER_HALF, 0.0, TRAVERSE_Z[0]),
-    "2": ( UPPER_HALF, 0.0, TRAVERSE_Z[0]),
-    "3": ( LOWER_HALF, 0.0, TRAVERSE_Z[1]),
-    "4": (-LOWER_HALF, 0.0, TRAVERSE_Z[1]),
-}
-# Сдвиг центра STL изолятора от точки подвеса. Если origin в крюке — нули.
-INSULATOR_ORIGIN = (0.0, 0.0, 0.0)
+def beam(link,name,a,b,width=.023,color=GRAY,collision=True):
+    delta=[v-u for u,v in zip(a,b)]; length=math.sqrt(sum(v*v for v in delta))
+    # Rz(yaw)*Ry(pitch) maps local Z to beam direction.
+    yaw=math.atan2(delta[1],delta[0]); pitch=math.atan2(math.hypot(*delta[:2]),delta[2])
+    pose=(*( (u+v)/2 for u,v in zip(a,b)),0,pitch,yaw)
+    shape(link,name,pose,'cylinder',{'radius':width/2,'length':length},color,collision)
 
-PLATE_Z    = 0.6     # высота центра таблички
-PLATE_OFF    = 0.46  # от оси опоры до поверхности таблички — подгоните под модель
+def half(z): return .3-.2*z/1.5
 
-COLOR_STATE = {"black": "исправен", "brown": "износ", "red": "дефект"}
-COLORS = {"black": (0.05, 0.05, 0.05),
-          "brown": (0.45, 0.24, 0.10),
-          "red":   (0.80, 0.05, 0.05)}
-COLOR_NAMES = list(COLORS)
-# ===============================================
+def tower(world,name,x,y,yaw):
+    link=model(world,name,(x,y,0,0,0,yaw))
+    corners=[(-1,-1),(1,-1),(1,1),(-1,1)]
+    # Outer envelope approximately 0.6/0.2; foot plates stay above ground.
+    def p(i,z):
+        a,b=corners[i]; h=half(z)-.012; return (a*h,b*h,z)
+    for i in range(4):
+        beam(link,f'leg{i}',p(i,.012),p(i,1.488),.024)
+        box(link,f'foot{i}',(*p(i,.012)[:2],.006),(.040,.040,.012))
+    levels=[.06,.36,.60,.90,1.20,1.488]
+    for k,z in enumerate(levels):
+        for i in range(4):
+            j=(i+1)%4; beam(link,f'h{k}_{i}',p(i,z),p(j,z),.018)
+            if k:
+                beam(link,f'd{k}_{i}',p(i,levels[k-1]),p(j,z),.016)
+    for k,z in enumerate((1.2,.9)):
+        h=half(z)-.012
+        # Continuous crossarm and brace to both sides of tower.
+        beam(link,f'arm{k}',(0,-.6,z),(0,.6,z),.025)
+        # Cross member ties central arm to all four legs.
+        for sign in (-1,1):
+            beam(link,f'joint{k}_{sign}',(-h,sign*h,z),(h,sign*h,z),.025)
+            beam(link,f'brace{k}_{sign}',(0,sign*h,z-.20),(0,sign*.59,z),.022)
+            h2=half(z-.20)-.012
+            beam(link,f'brace_mount{k}_{sign}',(-h2,sign*h2,z-.20),(h2,sign*h2,z-.20),.025)
+            beam(link,f'brace_join{k}_{sign}',(0,sign*h2,z-.20),(0,sign*h,z-.20),.022)
+            box(link,f'plate_joint{k}_{sign}',(0,sign*h,z),(.075,.035,.055))
+    # Face at X=-0.235. Gray substrate 0.2 x 0.2, zero exposed blue edges.
+    # At z=.6, corner centerline x=-.208; mounting beam connects to face.
+    for sign in (-1,1):
+        beam(link,f'panel_mount{sign}',(-.208,sign*.208,.60),(-.227,sign*.075,.60),.018)
+    box(link,'panel_gray',(-.229,0,.60),(.012,.2,.2))
+    # One single-sided surface, not a blue box visible from behind.
+    # SDF plane normal -X; material is on the outside of opaque backing.
+    shape(link,'panel_blue',(-PLATE_SURFACE-.0001,0,.60,0,0,0),'plane',{'normal':'-1 0 0','size':'0.2 0.2'},(.025,.16,.95,1),False)
+    return link
 
+def transform(p,x,y,yaw):
+    a,b,z=p; c,s=math.cos(yaw),math.sin(yaw); return (x+a*c-b*s,y+a*s+b*c,z)
 
-def f(v):
-    return f"{v:.6f}"
+def insulator(world,name,attach,color):
+    x,y,z=attach; link=model(world,name,(x,y,z,0,0,0)); rgba=COLORS[color][0]
+    # Full height .15, max diameter .10; central rod and five shed discs.
+    shape(link,'core',(0,0,-.075,0,0,0),'cylinder',{'radius':.022,'length':.15},rgba)
+    for i in range(5):
+        shape(link,f'shed{i}',(0,0,-.025-i*.025,0,0,0),'cylinder',{'radius':.05,'length':.014},rgba)
+    return (x,y,z-.15)
 
+def distance_segment(p,a,b):
+    dx,dy=b[0]-a[0],b[1]-a[1]; t=max(0,min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)))
+    return math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)
 
-def rpy_from_direction(vx, vy, vz):
-    """rpy, поворачивающие ось Z цилиндра вдоль вектора v."""
-    n = math.sqrt(vx * vx + vy * vy + vz * vz)
-    vx, vy, vz = vx / n, vy / n, vz / n
-    ax, ay = -vy, vx
-    if math.hypot(ax, ay) < 1e-9:
-        return (math.pi, 0.0, 0.0) if vz < 0 else (0.0, 0.0, 0.0)
-    angle = math.acos(max(-1.0, min(1.0, vz)))
-    k = math.hypot(ax, ay)
-    ax, ay = ax / k, ay / k
-    sh, ch = math.sin(angle / 2), math.cos(angle / 2)
-    x, y, z, w = ax * sh, ay * sh, 0.0, ch
-    roll  = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
-    pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
-    yaw   = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-    return (roll, pitch, yaw)
+def layout(rng):
+    for _ in range(20000):
+        yaw=rng.uniform(-math.pi,math.pi); length=rng.uniform(5,10); gap=rng.uniform(2.5,length-2.5)
+        mid=(rng.uniform(-3,3),rng.uniform(-3,3)); c,s=math.cos(yaw),math.sin(yaw)
+        pts=[(mid[0]+t*c,mid[1]+t*s) for t in (-length/2,gap-length/2,length/2)]
+        if all(abs(v)<=SUPPORT_LIMIT for p in pts for v in p) and distance_segment((0,0),pts[0],pts[-1])>=1.8: return pts,yaw
+    raise RuntimeError('No valid layout')
 
+def generate(world,seed=None):
+    if seed is None: seed=random.SystemRandom().randrange(2**63)
+    rng=random.Random(seed); pts,yaw=layout(rng)
+    # Independent random draws conditioned on all three colours being present.
+    while True:
+        colors=[rng.choice(list(COLORS)) for _ in range(12)]
+        if len(set(colors))==3: break
+    desc={'frame_id':'aruco_map','seed':seed,'aruco_map':{'size':14,'bounds':[-7,7,-7,7]},'supports':[],'spans':[]}
+    bottoms=[]
+    for i,(x,y) in enumerate(pts):
+        name=f'support_{i}'; tower(world,name,x,y,yaw); entries={}; ends={}
+        for n,p in OFFSETS.items():
+            color=colors[i*4+n-1]; attach=transform(p,x,y,yaw); ends[n]=insulator(world,f'insulator_{i}_{n}',attach,color)
+            entries[str(n)]={'number':n,'color':color,'state':COLORS[color][1],'attach':attach,'bottom':ends[n]}
+        bottoms.append(ends); desc['supports'].append({'id':name,'base_center':[x,y,0],'front_side_dir':[-math.cos(yaw),-math.sin(yaw)],'insulators':entries})
+    for i in range(2):
+        link=model(world,f'span_{i}'); wires=[]
+        for n in OFFSETS:
+            a,b=bottoms[i][n],bottoms[i+1][n]; beam(link,f'wire_{n}',a,b,.012,(.20,.20,.20,1),False); wires.append({'number':n,'from':a,'to':b})
+        desc['spans'].append({'from':f'support_{i}','to':f'support_{i+1}','wires':wires})
+    return desc
 
-def support_model(name, x, y, yaw):
-    return f'''    <model name="{name}">
-      <static>true</static>
-      <pose>{f(x)} {f(y)} 0 1.5708 0 {f(yaw + 0.785398)}</pose>
-      <link name="link">
-        <visual name="v"><geometry><mesh><uri>file://{SUPPORT_MESH}</uri><scale>{MESH_SCALE}</scale></mesh></geometry></visual>
-        <collision name="c"><geometry><mesh><uri>file://{SUPPORT_MESH}</uri><scale>{MESH_SCALE}</scale></mesh></geometry></collision>
-      </link>
-    </model>
-'''
+def write_world(path,desc_path,seed=None,base=None):
+    if base: tree=ET.parse(base); world=tree.getroot().find('world')
+    else:
+        root=ET.Element('sdf',version='1.6'); tree=ET.ElementTree(root); world=add(root,'world',name='default')
+        for uri in ('model://sun','model://ground_plane'): add(add(world,'include'),'uri',uri)
+    if world is None: raise ValueError('Missing SDF world')
+    if any(n.get('name','').startswith(('support_','insulator_','span_')) for n in world.findall('model')): raise ValueError('Use a clean base world')
+    desc=generate(world,seed); tree.write(path,encoding='utf-8',xml_declaration=True); Path(desc_path).write_text(json.dumps(desc,ensure_ascii=False,indent=2),encoding='utf-8'); return desc
 
-
-def insulator_model(name, x, y, z, yaw, color):
-    r, g, b = COLORS[color]
-    return f'''    <model name="{name}">
-      <static>true</static>
-      <pose>{f(x)} {f(y)} {f(z)} 0 1.5708 {f(yaw)}</pose>
-      <link name="link">
-        <visual name="v">
-          <geometry><mesh><uri>file://{INSULATOR_MESH}</uri><scale>{MESH_SCALE}</scale></mesh></geometry>
-          <material><ambient>{r} {g} {b} 1</ambient><diffuse>{r} {g} {b} 1</diffuse></material>
-        </visual>
-        <collision name="c"><geometry><mesh><uri>file://{INSULATOR_MESH}</uri><scale>{MESH_SCALE}</scale></mesh></geometry></collision>
-      </link>
-    </model>
-'''
-
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def _plate_sdf(name, pose, size, color):
-    return f"""
-  <model name="{name}">
-    <static>true</static>
-    <pose>{pose}</pose>
-    <link name="link">
-      <visual name="v">
-        <geometry><box><size>{size}</size></box></geometry>
-        <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
-      </visual>
-      <collision name="c">
-        <geometry><box><size>{size}</size></box></geometry>
-      </collision>
-    </link>
-  </model>
-"""
-
-def plate_models(name, x, y, yaw):
-    R = 0.20261                  # расстояние от оси опоры до плоскости таблички
-    A = math.radians(181.07)     # разворот таблички относительно направления линии
-    px = x + R * math.cos(yaw + A - math.pi / 2)
-    py = y + R * math.sin(yaw + A - math.pi / 2)
-    pyaw = yaw + A
-    return f"""
-  <model name="{name}_plate">
-    <static>true</static>
-    <pose>{f(px)} {f(py)} 0.906764 0 0 {f(pyaw)}</pose>
-    <link name="link">
-      <visual name="blue">
-        <pose>0 -0.003 0 1.5708 0 0</pose>
-        <geometry><box><size>0.198 0.198 0.006</size></box></geometry>
-        <material><ambient>0.1 0.2 0.85 1</ambient><diffuse>0.1 0.2 0.85 1</diffuse></material>
-      </visual>
-      <visual name="grey">
-        <pose>0 0.003 0 1.5708 0 0</pose>
-        <geometry><box><size>0.2 0.2 0.006</size></box></geometry>
-        <material><ambient>0.5 0.5 0.5 1</ambient><diffuse>0.5 0.5 0.5 1</diffuse></material>
-      </visual>
-    </link>
-  </model>
-"""
-def wire_models(prefix, p1, p2):
-    """Участок провода между нижними концами изоляторов: полилиния с провисом."""
-    dx, dy, dz = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
-    length = math.sqrt(dx * dx + dy * dy + dz * dz)
-    sag = WIRE_SAG * length
-    out, prev = [], p1
-    for k in range(1, WIRE_SEG + 1):
-        t = k / WIRE_SEG
-        cur = (p1[0] + t * dx, p1[1] + t * dy, p1[2] + t * dz - 4 * sag * t * (1 - t))
-        sx, sy, sz = cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]
-        seg = math.sqrt(sx * sx + sy * sy + sz * sz)
-        if seg > 1e-6:
-            r, p, y = rpy_from_direction(sx, sy, sz)
-            out.append(f'''    <model name="{prefix}_{k}">
-      <static>true</static>
-      <pose>{f((prev[0] + cur[0]) / 2)} {f((prev[1] + cur[1]) / 2)} {f((prev[2] + cur[2]) / 2)} {f(r)} {f(p)} {f(y)}</pose>
-      <link name="link">
-        <visual name="v">
-          <geometry><cylinder><radius>{WIRE_R}</radius><length>{f(seg)}</length></cylinder></geometry>
-          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.15 0.15 0.15 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-''')
-        prev = cur
-    return out
-
-
-def random_line(rng, half):
-    """Направление и 3 опоры: соседние >= 1 м, крайние 5..10 м, всё в карте."""
-    m = MAP_MARGIN + CONSOLE_HALF + 0.3
-    for _ in range(3000):
-        yaw = rng.uniform(0, 2 * math.pi)
-        L  = rng.uniform(5.0, 10.0)
-        d1 = rng.uniform(1.6, L - 1.6)
-        d2 = L - d1
-        cx, cy = math.cos(yaw), math.sin(yaw)
-        x1 = rng.uniform(-half + m, half - m)
-        y1 = rng.uniform(-half + m, half - m)
-        pts = [(x1, y1), (x1 + d1 * cx, y1 + d1 * cy), (x1 + L * cx, y1 + L * cy)]
-        if all(-half + m <= v <= half - m for p in pts for v in p):
-            return pts, (d1, d2), yaw
-    raise SystemExit("Линия не влезает в карту: увеличьте MAP_SIZE или уменьшите MAP_MARGIN")
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--out", default="lep_world.sdf")
-    ap.add_argument("--desc", default="world_description.json")
-    args = ap.parse_args()
-
-    rng = random.Random(args.seed)
-    half = MAP_SIZE / 2.0
-
-    pts, gaps, yaw = random_line(rng, half)
-
-    # 12 цветов: по одному гарантированно на каждый цвет + 9 случайных
-    colors = COLOR_NAMES + [rng.choice(COLOR_NAMES) for _ in range(9)]
-    rng.shuffle(colors)
-
-    ca, sa = math.cos(yaw), math.sin(yaw)
-
-    # мировые координаты изоляторов: attach (подвес), center (центр STL), bottom (провод)
-    insulators = {}
-    for si, (sx, sy) in enumerate(pts):
-        insulators[si] = {}
-        for num, (ox, oy, oz) in INSULATOR_OFFSETS.items():
-            ax_ = sx + ox * ca - oy * sa
-            ay_ = sy + ox * sa + oy * ca
-            center = (ax_ + INSULATOR_ORIGIN[0],
-                      ay_ + INSULATOR_ORIGIN[1],
-                      oz + INSULATOR_ORIGIN[2])
-            bottom = (ax_, ay_, oz - INS_LEN)
-            insulators[si][num] = {"attach": (ax_, ay_), "center": center, "bottom": bottom}
-
-    # контроль границ карты
-    for p in list(pts) + [v["center"] for si in insulators for v in insulators[si].values()]:
-        if not (-half <= p[0] <= half and -half <= p[1] <= half):
-            raise SystemExit("Объект вне карты ArUco — перезапустите с другим сидом")
-
-    # ---------- SDF ----------
-    sdf = [f'''<?xml version="1.0" ?>
-<sdf version="1.6">
-  <world name="lep_random">
-    <physics name="default" type="ode">
-      <max_step_size>0.005</max_step_size>
-      <real_time_factor>1.0</real_time_factor>
-    </physics>
-    <gravity>0 0 -9.8066</gravity>
-    <light name="sun" type="directional">
-      <cast_shadows>true</cast_shadows>
-      <pose>0 0 10 0 0 0</pose>
-      <diffuse>0.8 0.8 0.8 1</diffuse>
-      <direction>-0.5 0.1 -0.9</direction>
-    </light>
-
-    <!-- Замените на свою модель пола с текстурой ArUco-маркеров -->
-    <model name="ground">
-      <static>true</static>
-      <link name="link">
-        <collision name="c"><geometry><plane><normal>0 0 1</normal><size>{MAP_SIZE} {MAP_SIZE}</size></plane></geometry></collision>
-        <visual name="v">
-          <geometry><plane><normal>0 0 1</normal><size>{MAP_SIZE} {MAP_SIZE}</size></plane></geometry>
-          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.8 0.8 0.8 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-''']
-
-    for i, (x, y) in enumerate(pts):
-        sdf.append(support_model(f"support_{i}", x, y, yaw))
-        sdf.append(plate_models(f"plate_{i}", x, y, yaw))
-
-    ci = 0
-    for si in sorted(insulators):
-        for num in sorted(insulators[si]):
-            c = insulators[si][num]["center"]
-            col = colors[ci]; ci += 1
-            insulators[si][num]["color"] = col
-            insulators[si][num]["state"] = COLOR_STATE[col]
-            sdf.append(insulator_model(f"insulator_{si}_{num}", c[0], c[1], c[2], yaw, col))
-
-    for si in range(2):
-        for num in sorted(INSULATOR_OFFSETS):
-            sdf.extend(wire_models(f"wire_{si}_{num}_s",
-                                   insulators[si][num]["bottom"],
-                                   insulators[si + 1][num]["bottom"]))
-
-    sdf.append("  </world>\n</sdf>\n")
-    with open(args.out, "w", encoding="utf-8") as fh:
-        fh.write("".join(sdf))
-
-    # ---------- эталонное описание мира (критерий 4.3) ----------
-    fx, fy = -ca, -sa   # лицевая сторона смотрит против направления линии
-    desc = {
-        "aruco_map": {"size": MAP_SIZE, "origin": "центр карты совпадает с началом мира Gazebo"},
-        "line_direction_deg": round(math.degrees(yaw), 3),
-        "span_lengths_m": [round(gaps[0], 3), round(gaps[1], 3)],
-        "color_state_table": COLOR_STATE,
-        "supports": [],
-    }
-    for si, (x, y) in enumerate(pts):
-        desc["supports"].append({
-            "id": f"support_{si}",
-            "base_center": [round(x, 4), round(y, 4), 0.0],
-            "front_side_dir": [round(fx, 4), round(fy, 4)],
-            "insulators": {
-                num: {"number": int(num), "color": v["color"], "state": v["state"],
-                      "center": [round(v["center"][0], 4), round(v["center"][1], 4),
-                                 round(v["center"][2], 4)]}
-                for num, v in sorted(insulators[si].items())
-            },
-        })
-    with open(args.desc, "w", encoding="utf-8") as fh:
-        json.dump(desc, fh, ensure_ascii=False, indent=2)
-
-    hist = {c: colors.count(c) for c in COLOR_NAMES}
-    print(f"Мир: {args.out}, описание: {args.desc}")
-    print(f"Направление линии: {math.degrees(yaw):.1f}°, пролёты {gaps[0]:.2f} и {gaps[1]:.2f} м")
-    for i, p in enumerate(pts):
-        print(f"Опора {i}: x={p[0]:.2f}, y={p[1]:.2f}")
-    print(f"Изоляторы: {hist} (всего 12, все три цвета есть), проводов: 8")
-
-
-if __name__ == "__main__":
-    main()
+if __name__=='__main__':
+    ap=argparse.ArgumentParser(); ap.add_argument('--seed',type=int); ap.add_argument('--out',default='lep_world.sdf'); ap.add_argument('--desc',default='world_description.json'); ap.add_argument('--base-world'); a=ap.parse_args(); write_world(a.out,a.desc,a.seed,a.base_world)

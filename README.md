@@ -1,268 +1,215 @@
-# NTO Flying Robotics — обследование ЛЭП
+# НТО 2026 · Летающая робототехника · A. Почти как на финале
 
-Репозиторий содержит исходники генератора тестовой ЛЭП, скрипт настройки Clover 4 / Gazebo и ROS 1 пакет `lep_inspection` для обследования опор и публикации результатов в `/insulators`.
+Система обследования макета ЛЭП в Gazebo Classic + ROS 1 Noetic + Clover 4 SITL. Генератор создаёт три решётчатые опоры, двенадцать подвесных изоляторов и два пролёта по четыре провода. Нода ищет опоры по фронтальной камере, оценивает их координаты в `aruco_map`, классифицирует цвет и публикует результаты. Веб-интерфейс управляет миссией через ROS-сервисы.
 
-> **Статус интеграции симуляции.** Файлы генерации ЛЭП и настройки Clover сейчас ещё не объединены в один Gazebo world. `setup_sim.py` генерирует ArUco-карту и добавляет фронтальную камеру в Clover 4, но не запускает `generate_lep_world.py` и не переносит его модели опор/изоляторов в `lep_aruco.world`. Генератор ЛЭП, в свою очередь, создаёт отдельный SDF-мир с серым полом, без Clover/PX4 и без ArUco-карты. Поэтому перед сквозным испытанием нужно объединить геометрию ЛЭП с миром Clover + ArUco. До этого можно отдельно проверить генератор ЛЭП и отдельно — Clover, ArUco и камеру.
+**Статус:** генерация, синтаксис Python/XML/JS и геометрические тесты проверены локально. Полёт в Gazebo/PX4, реальные кадры и TF в конкретной VM ещё не проверены. Перед сдачей обязательны шаги 5–9. Проект предназначен только для симулятора, не для реального БПЛА.
 
-## Содержимое репозитория
+## 1. Окружение
 
-```text
-.
-├── README.md
-├── .gitignore
-├── simulation/
-│   ├── setup_sim.py              # генерирует ArUco map, патчит Clover launch и добавляет forward_camera
-│   └── lep_project/
-│       ├── generate_lep_world.py # генератор случайного мира ЛЭП
-│       ├── run_gen.sh            # запускает отдельный Gazebo-мир ЛЭП
-│       ├── models/
-│       │   ├── support.stl
-│       │   └── insulator.stl
-│       └── вспомогательные check_*.py / fix_plate.py
-└── ros/
-    └── lep_inspection/           # catkin-пакет ROS Noetic
-        ├── package.xml
-        ├── CMakeLists.txt
-        ├── launch/inspection.launch
-        ├── config/inspection.yaml
-        ├── scripts/lep_inspection_node.py
-        └── README.md
-```
+Установите образ Clover 4 (Ubuntu 20.04, ROS Noetic, Gazebo Classic, PX4 SITL) согласно [документации симуляции Clover](https://clover.klever-doc.tech/en/simulation_usage.html). Условие допускает разные платформы; этот проект рассчитан именно на Clover 4 и его API `simple_offboard`, а не проверен на Clover 5. Используйте поддерживаемый вашим организатором образ VMware/UTM. Внутри VM ожидается `~/catkin_ws/src/clover` с исходниками. Для другого пути укажите `--clover-root`.
 
-`world_description.json` не хранится в репозитории: генератор создаёт его локально как эталонное описание случайного мира. ROS-нода не должна читать этот файл или использовать его координаты/цвета для распознавания.
+Проверьте штатный симулятор до установки проекта: `source ~/catkin_ws/devel/setup.bash`, затем `roslaunch clover_simulation simulator.launch`. Убедитесь, что Gazebo открывается; завершите его Ctrl+C. Не запускайте два экземпляра одновременно.
 
-## Требования
+## 2. Получение проекта
 
-Инструкция рассчитана на Clover 4 VM:
-
-- Ubuntu 20.04;
-- ROS 1 Noetic;
-- Gazebo Classic и PX4 SITL;
-- catkin workspace `~/catkin_ws`;
-- исходники Clover в `~/catkin_ws/src/clover`;
-- пользователь VM по умолчанию `clover`.
-
-В актуальной инструкции Clover симулятор запускается командой `roslaunch clover_simulation simulator.launch` после `source ~/catkin_ws/devel/setup.bash`; команда запускает Gazebo, PX4 SITL и Clover ROS nodes. См. [официальную инструкцию Clover по симуляции](https://clover.klever-doc.tech/en/simulation_usage.html).
-
-Если в VM другой пользователь или Clover находится в другом каталоге, сначала поправьте пути в `simulation/setup_sim.py` и `simulation/lep_project/generate_lep_world.py`.
-
-## 1. Получить репозиторий в Clover VM
-
-Сначала отправьте проект в GitHub (см. раздел «Как добавить файлы в GitHub» ниже). Затем в терминале Clover VM:
+После загрузки исправленной версии в репозиторий команды:
 
 ```bash
 cd ~
-git clone <URL_ВАШЕГО_РЕПОЗИТОРИЯ> nto-flying-robotics
+git clone https://github.com/Olimpic-educate/NTO2026.git nto-flying-robotics
+cd ~/nto-flying-robotics/nto
 ```
 
-Если репозиторий уже клонирован, вместо `git clone` выполните:
+Если вы получили исправленную версию ZIP, а не обновлённый репозиторий, распакуйте её, скопируйте исправленные `README.md` и каталог `nto/` в локальную копию репозитория и удалите перечисленные в `AUDIT.md` устаревшие файлы. **Пока архив не загружен, исходный GitHub содержит старые файлы.** Все команды ниже предполагают, что исправленная версия находится в `~/nto-flying-robotics`.
 
 ```bash
-cd ~/nto-flying-robotics
-git pull
-```
-
-## 2. Установить ROS-пакет в catkin workspace
-
-Скопируйте пакет `lep_inspection` в `catkin_ws/src`:
-
-```bash
-cp -r ~/nto-flying-robotics/ros/lep_inspection ~/catkin_ws/src/
-```
-
-Убедитесь, что Clover ROS workspace существует:
-
-```bash
-ls ~/catkin_ws/src/clover
-```
-
-Соберите workspace:
-
-```bash
+sudo apt update
+sudo apt install python3-numpy python3-opencv python3-setuptools python3-catkin-pkg ros-noetic-cv-bridge ros-noetic-tf ros-noetic-tf2-ros ros-noetic-mavros-msgs
 source /opt/ros/noetic/setup.bash
-cd ~/catkin_ws
-catkin_make -j1
 source ~/catkin_ws/devel/setup.bash
 ```
 
-Проверьте, что ROS находит пакет:
+Зависимости Clover/PX4 должны уже присутствовать в образе. Если `apt` не работает из-за окончания поддержки Ubuntu 20.04/ROS Noetic, используйте репозитории и версии, настроенные в образе организатора, а не заменяйте ROS произвольной версией.
+
+## 3. Сборка ROS-пакета
 
 ```bash
+cd ~/nto-flying-robotics/nto
+# Для старой копии пакета: сначала переместите её за пределы catkin_ws/src.
+# Не оставляйте в src два пакета с одинаковым именем.
+cp -r ros/lep_inspection ~/catkin_ws/src/
+chmod +x ~/catkin_ws/src/lep_inspection/scripts/*.py
+cd ~/catkin_ws
+catkin_make -j1
+source devel/setup.bash
 rospack find lep_inspection
 ```
 
-Команда должна вывести путь внутри `~/catkin_ws/src/lep_inspection`.
+## 4. Генерация единого мира Clover + ArUco + ЛЭП
 
-## 3. Подготовить файлы генератора ЛЭП
-
-Генератор использует абсолютные пути `/home/clover/lep_project/models/support.stl` и `/home/clover/lep_project/models/insulator.stl`. Поэтому при стандартном пользователе VM `clover` скопируйте папку так:
+Выполнять при остановленном симуляторе.
 
 ```bash
-mkdir -p ~/lep_project
-cp -r ~/nto-flying-robotics/simulation/lep_project/. ~/lep_project/
-```
-
-Сгенерировать отдельный тестовый SDF-мир можно так:
-
-```bash
-cd ~/lep_project
-python3 generate_lep_world.py --seed 42 --out lep_world_42.sdf
-```
-
-Или запустить генератор вместе с отдельным Gazebo:
-
-```bash
-cd ~/lep_project
-chmod +x run_gen.sh
-./run_gen.sh 42
-```
-
-`run_gen.sh` запускает отдельный Gazebo без Clover/PX4. Не используйте его одновременно с Clover simulator как способ запуска миссии. Это только отдельная проверка геометрии, пока миры не объединены.
-
-## 4. Настроить Clover, ArUco-карту и фронтальную камеру
-
-Скрипт `simulation/setup_sim.py` рассчитан на пути Clover по умолчанию и должен запускаться **внутри Clover VM**, после сборки catkin workspace. Он:
-
-1. создаёт `lep_map.txt` с ArUco-маркерами;
-2. копирует карту в пакет `aruco_pose`;
-3. меняет настройки `aruco.launch` на эту карту и включает `aruco_map`;
-4. вызывает `aruco_gen` и создаёт `lep_aruco.world`;
-5. переключает `simulator.launch` на этот world;
-6. добавляет `forward_camera` в `clover4.xacro`.
-
-Запуск:
-
-```bash
-source /opt/ros/noetic/setup.bash
 source ~/catkin_ws/devel/setup.bash
-python3 ~/nto-flying-robotics/simulation/setup_sim.py
+cd ~/nto-flying-robotics/nto
+python3 simulation/setup_sim.py
+# Или воспроизводимый тест, не для подгонки алгоритма:
+# python3 simulation/setup_sim.py --seed 42
 ```
 
-Перед изменением исходников Clover скрипт создаёт резервные копии `*.bak` для файлов, которые патчит. Повторный запуск в целом рассчитан на уже настроенную среду, но после обновления Clover проверьте вывод скрипта и соответствие путей.
+Скрипт:
 
-**Важно:** этот скрипт пока не добавляет опоры, изоляторы и провода из `generate_lep_world.py` в `lep_aruco.world`. Он также не копирует STL-модели в `/home/clover/lep_project` — этот шаг выполнен отдельно в разделе 3.
+- создаёт регулярную карту из 225 маркеров DICT_4X4_250 размером 0,40 м, центры от -7 до +7 м с шагом 1 м; `aruco_map` совпадает с системой координат мира;
+- вызывает штатный `aruco_gen`, проверяет число и координаты визуальных маркеров;
+- добавляет геометрию ЛЭП в тот же world, сохраняя физику Clover;
+- включает ArUco в `clover.launch` и `aruco.launch`, настраивает выбор карты и мира;
+- добавляет фронтальную камеру 960×720 и фиксированный оптический TF в `clover4.xacro` (нижняя камера остаётся штатной);
+- сохраняет исходные изменяемые launch/xacro в `*.nto.bak` при первом запуске.
 
-## 5. Запустить Clover SITL и проверить окружение
+Результаты: `~/catkin_ws/src/clover/clover_simulation/resources/worlds/lep_aruco.world`, `~/catkin_ws/src/clover/aruco_pose/map/lep_map.txt`, `simulation/world_description.json`. Последний файл — **только для проверки**, нода и UI его не читают. Seed записан в эталон. Повторный запуск генерирует новый мир; не меняйте seed, пока идёт миссия.
 
-В первом терминале:
+Если пути/макросы вашего образа отличаются, скрипт может завершиться ошибкой вместо молчаливого пропуска настройки. Сверьте фактическую версию Clover, не заменяйте неизвестные файлы вслепую. Проверены интерфейсы upstream Clover: [simulator.launch](https://github.com/CopterExpress/clover/blob/master/clover_simulation/launch/simulator.launch), [aruco.launch](https://github.com/CopterExpress/clover/blob/master/clover/launch/aruco.launch), [камера](https://github.com/CopterExpress/clover/blob/master/clover_description/urdf/sensors/rpi_cam.urdf.xacro), [camera_sensor](https://github.com/CopterExpress/clover/blob/master/clover_description/urdf/camera_sensor.urdf.xacro).
+
+Для отдельного теста геометрии, без полёта:
 
 ```bash
-source /opt/ros/noetic/setup.bash
-source ~/catkin_ws/devel/setup.bash
-roslaunch clover_simulation simulator.launch 2>&1 | tee /tmp/sim.log
+cd ~/nto-flying-robotics/nto/simulation/lep_project
+bash run_gen.sh 42
 ```
 
-Во втором терминале проверьте наличие камеры, карты и сервисов:
+Это отдельный Gazebo, **не** запуск миссии.
+
+## 5. Запуск симулятора и проверка камер
+
+Терминал 1:
 
 ```bash
-source /opt/ros/noetic/setup.bash
 source ~/catkin_ws/devel/setup.bash
+roslaunch clover_simulation simulator.launch 2>&1 | tee /tmp/nto-sim.log
+```
 
-rostopic list | grep -E 'forward_camera|main_camera'
-rostopic info /forward_camera/image_raw
-rostopic info /forward_camera/camera_info
+Терминал 2:
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+rostopic list | grep -E 'main_camera|forward_camera|aruco'
+rostopic hz /main_camera/image_raw
+# Ctrl+C, затем:
 rostopic hz /forward_camera/image_raw
-rosservice list | grep -E 'get_telemetry|navigate|land'
-rosrun tf tf_echo aruco_map forward_camera_optical_frame
+# Ctrl+C, затем:
+rostopic echo -n 1 /main_camera/camera_info
+rostopic echo -n 1 /forward_camera/camera_info
+rosrun tf tf_echo base_link forward_camera_optical
+# Ctrl+C, затем:
+rosservice list | grep -E 'get_telemetry|navigate|land|mavros/cmd/command'
+rosservice call /get_telemetry "frame_id: 'aruco_map'"
 ```
 
-Имена топиков и TF-frame должны совпадать с тем, что реально создано в URDF/Xacro. При необходимости измените параметры в `ros/lep_inspection/config/inspection.yaml`:
+В upstream Clover optical frame называется `forward_camera_optical` (без `_frame`); leading slash в заголовке убирается. Проверьте фактический `header.frame_id` и TF. Нижняя камера должна смотреть вниз, фронтальная — вдоль +X корпуса. Откройте обе в `rqt_image_view` (если он установлен) или через доступный image viewer. При необходимости отдельно проверьте `rosrun tf tf_echo aruco_map forward_camera_optical` после взлёта: на земле ArUco может не определяться. Система сначала пытается получить `aruco_map` до взлёта; если маркеры не видны на земле, предусмотрен вертикальный старт в `body` с использованием штатной локализации Clover, затем захват `aruco_map` на высоте. В горизонтальном полёте используется только `aruco_map`.
 
-- `front_image_topic`;
-- `front_info_topic`;
-- `front_camera_frame`;
-- `map_frame`.
+## 6. Миссия и веб-интерфейс
 
-До первого полёта откройте изображение:
+Терминал 3:
 
 ```bash
-rqt_image_view
-```
-
-Выберите `/forward_camera/image_raw` и убедитесь, что изображение действительно фронтальное, синяя табличка видна, а TF до `aruco_map` существует.
-
-## 6. Запустить ноду обследования
-
-После успешной проверки камеры и TF откройте ещё один терминал:
-
-```bash
-source /opt/ros/noetic/setup.bash
 source ~/catkin_ws/devel/setup.bash
 roslaunch lep_inspection inspection.launch
 ```
 
-Нода должна перейти в состояние `IDLE`. Запуск миссии выполняется отдельно:
+Откройте браузер **внутри VM**: `http://127.0.0.1:8088/`. Для другого порта: `roslaunch lep_inspection inspection.launch web_port:=8090`. Сервер слушает только loopback. Никаких внешних JS-библиотек, Flask, интернета или rosbridge для UI не требуется.
+
+- **Старт**: запуск миссии уже работающей ROS-ноды; блокируется во время миссии.
+- **Стоп**: прекращает поиск/осмотр, выполняет возврат и одну посадку (при недоступной навигации — попытка посадки на месте).
+- **Kill switch**: аварийная команда disarm PX4 SITL через MAVROS (`MAV_CMD_COMPONENT_ARM_DISARM`, force magic). Если PX4 отклоняет команду, предпринимается штатный возврат и посадка. Только симуляция. Не используйте для обычного завершения.
+
+В терминале 4 можно отдельно смотреть топик:
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+rostopic echo /insulators
+```
+
+Альтернативное управление без браузера:
 
 ```bash
 rosservice call /start_mission
-```
-
-Посмотреть результаты:
-
-```bash
-rostopic echo /insulators
-rostopic echo /lep_inspection_node/status
-```
-
-Запрос остановки с попыткой возврата в точку старта и посадки:
-
-```bash
 rosservice call /stop_mission
+# Только в аварийной проверке, в SITL:
+# rosservice call /kill_switch
 ```
 
-`/kill_switch` — аварийный disarm в SITL, а не штатная посадка. Не используйте его для обычного завершения миссии.
+## 7. Алгоритм и формат результатов
 
-Формат `/insulators` — `std_msgs/String`, в поле `data` передаётся JSON. Подробное описание параметров и ограничений находится в [`ros/lep_inspection/README.md`](ros/lep_inspection/README.md).
+Генератор задаёт локальную ось +X вдоль линии, +Z вверх. Синяя сторона смотрит в -X. Направление вправо для наблюдателя перед табличкой — -Y. Изоляторы: 1 = верх справа, 2 = верх слева, 3 = низ слева, 4 = низ справа. Консоли на ±0,60 м, высоты 1,20 и 0,90 м. Середина изолятора на 0,075 м ниже точки подвеса. Плоскость синей стороны на высоте 0,60 м, смещена наружу от центра на 0,2351 м. Эти постоянные размеры допустимо использовать, случайные координаты и цвета — нет.
 
-## 7. Что нужно завершить перед полноценным end-to-end тестом
+1. Поиск по сетке на высоте 2,2 м с обзором в четырёх направлениях. Выделение синего четырёхугольника, IPPE PnP по известному размеру 0,2 м, проверка физической вертикали, оценка направления и центра основания. Дополнительная оценка дальности через пересечение луча с плоскостью высоты таблички.
+2. Преобразование оптических координат в `aruco_map` по TF на момент кадра. Объединение соседних наблюдений в треки и медианная фильтрация координат. Подтверждение минимум тремя кадрами.
+3. Порядок обхода — по направлению от синей стороны первой опоры вдоль линии. Перелёт между точками над всеми конструкциями, снижение сбоку от линии. Осмотр с двух передних косых ракурсов; при необходимости — с заднего, сохраняя номера по ранее обнаруженному направлению лицевой стороны.
+4. Проекция четырёх известных относительных позиций в изображение, HSV-классификация цвета в окрестности проекции, голосование минимум по четырём кадрам. Если уверенность недостаточна — запись не публикуется. Метод требует калибровки на кадрах Gazebo.
+5. Возврат на исходную позицию, одна штатная команда посадки, проверка disarm. `FINISHED` — 3 подтверждённые опоры и 12 записей; это **не гарантия** точности распознавания. `FINISHED_PARTIAL`, `FAILED_RETURN`, `LANDING_FAILED`, `STOPPED`, `KILLED` — отдельные состояния.
 
-- Объединить модели из случайного SDF ЛЭП с ArUco-world, который создаёт `setup_sim.py`, сохранив Clover/PX4 модель и корректную физику Gazebo.
-- Проверить физический размер и расположение ArUco-карты относительно координат генератора ЛЭП.
-- Убедиться, что `forward_camera` действительно публикует ожидаемые image/camera_info topics и имеет корректный TF.
-- Проверить HSV-пороги, распознавание табличек, расстояния и координаты на реальных кадрах Gazebo.
-- Только после этих проверок проводить полный полёт миссии.
+`/insulators` имеет тип `std_msgs/String`, latched snapshot JSON. Например, структура (числа условные):
 
-Не считайте успешный запуск `roslaunch` подтверждением корректности распознавания всех 12 изоляторов: параметры зрения в `inspection.yaml` являются начальными и требуют калибровки на кадрах симуляции.
+```json
+{"schema_version":1,"frame_id":"aruco_map","mission_status":"INSPECT P01","active":true,"supports_detected":1,"insulators_detected":1,"supports":[{"id":"P01","x":1.23,"y":-0.45,"front_direction":[-1,0]}],"insulators":[{"support_id":"P01","support_x":1.23,"support_y":-0.45,"number":1,"color":"red","state":"Дефект"}]}
+```
 
-## Как добавить файлы в GitHub с Windows
+Все записи одной опоры используют одну оценку координат; ключ `(support_id, number)` не дублируется. GUI получает этот snapshot через ROS-подписку и HTTP; схема проводов реконструируется по обнаруженным опорам (четыре линии показаны схематически, т.к. верхний и нижний провод в 2D совпадают). АрUco на карте — фиксированная конфигурация сетки, не эталон обнаружения.
 
-### Вариант A — через GitHub Desktop (удобнее всего)
+## 8. Проверки перед сдачей
 
-1. Установите и откройте GitHub Desktop, войдите в аккаунт.
-2. `File → Clone repository` и выберите созданный репозиторий.
-3. Распакуйте этот проектный архив в локальную папку репозитория так, чтобы `README.md`, `.gitignore`, `simulation/` и `ros/` оказались в корне локального репозитория.
-4. В GitHub Desktop проверьте список Changes. Убедитесь, что добавлены STL-модели, `setup_sim.py`, файлы генератора и вся папка `ros/lep_inspection`.
-5. В поле Summary напишите, например, `Add LEP simulator setup and ROS inspection node`.
-6. Нажмите `Commit to main`, затем `Push origin`.
-
-### Вариант B — через терминал
-
-Клонируйте свой пустой репозиторий:
+Офлайн (из каталога `nto`):
 
 ```bash
-git clone <URL_ВАШЕГО_РЕПОЗИТОРИЯ>
-cd <ПАПКА_РЕПОЗИТОРИЯ>
+python3 -m unittest discover -s tests -v
 ```
 
-Скопируйте в эту папку содержимое подготовленного архива проекта. В корне должны появиться `README.md`, `.gitignore`, `simulation/` и `ros/`.
+Тесты проверяют 150 seed, число моделей и цветов, расстояния, ориентацию, номера, концы проводов, воспроизводимость, объединение SDF, PnP на синтетических проекциях, нумерацию спереди/сзади и классификацию чистых цветовых областей. Эти тесты не заменяют полёт.
 
-Проверьте изменения:
+После реальной миссии, отдельно от ноды:
 
 ```bash
-git status
-git add README.md .gitignore simulation ros
-git status
-git commit -m "Add LEP simulator setup and ROS inspection node"
-git push -u origin main
+cd ~/nto-flying-robotics/nto
+python3 tests/capture_results.py results.json
+python3 tests/evaluate.py simulation/world_description.json results.json
 ```
 
-Если основная ветка называется не `main`, замените `main` на её фактическое имя.
+Оценщик сопоставляет обнаруженные опоры с эталонными взаимно однозначно: максимум пар в допуске 0,2 м, затем минимум суммарной ошибки. Отдельно считает номера/цвета/состояния. Не импортировать его в ноду. Проверить минимум 5 разных случайных миров, зафиксировать seed, отчёт и случаи отказов. Желательно довести до 3/3 и 12/12 без корректировки порогов под конкретный seed.
 
-Не добавляйте в Git:
+Проверить также вручную:
 
-- Clover VM `.ova`;
-- каталоги `catkin_ws/build`, `devel`, `install`;
-- временные `lep_world_*.sdf` и `world_description.json`;
-- логи Gazebo и ROS.
+- Осмотреть модель опоры с четырёх сторон, проверить соединения, материалы, опорные пластины и отсутствие просвечивания синей стороны.
+- Посмотреть все 12 изоляторов с камеры. При недостоверной классификации калибровать `vision.py` на серии **разных** миров, не использовать эталон в миссии.
+- Проверить свежесть `CameraInfo`, TF, качество ArUco на краях карты, в точке посадки и на высотах осмотра.
+- Проверить запуск, недоступность кнопки «Старт» в активной миссии, «Стоп» и отдельно Kill switch на новом тесте.
+- Убедиться, что дрон не задевает опоры/провода, возвращается домой, реально дизармится. При ошибках сначала исправить интеграцию.
 
-STL-модели из проекта весят меньше лимита GitHub в 100 MB на один файл, поэтому обычный Git для них подходит; Git LFS не требуется.
+## 9. Сдача
+
+Запишите видео настоящей миссии (не имитацию): в кадре одновременно Gazebo с постоянно видимым дроном, терминал с `roslaunch lep_inspection inspection.launch`, вывод `/insulators` и браузер. Не закрывайте Gazebo за окнами терминалов; удобно записывать весь экран OBS. Сохраните ссылку на видео в README, когда оно снято. Не публикуйте приватные данные или токены.
+
+Формат ответа в системе НТО:
+
+```text
+https://github.com/Olimpic-educate/NTO2026 <контакт Telegram или VK>
+```
+
+Перед отправкой убедитесь, что репозиторий публичный или доступен `@bart02`, а в корне находится этот README. Контакт и ссылка на фактическую видеозапись добавляются командой; здесь они не придуманы.
+
+## Структура
+
+```text
+README.md
+AUDIT.md
+nto/
+  simulation/setup_sim.py
+  simulation/lep_project/generate_lep_world.py
+  simulation/lep_project/run_gen.sh
+  ros/lep_inspection/
+    package.xml, CMakeLists.txt, setup.py
+    config/inspection.yaml, launch/inspection.launch
+    src/lep_inspection/vision.py
+    scripts/lep_inspection_node.py, scripts/web_node.py
+    web/index.html
+  tests/test_offline.py, evaluate.py, capture_results.py
+```

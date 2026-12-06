@@ -1,9 +1,10 @@
 <launch>
-  <node pkg="lep_inspection"
-        type="lep_inspection_node.py"
-        name="lep_inspection_node"
-        output="screen"
-        respawn="false">
-    <rosparam command="load" file="$(find lep_inspection)/config/inspection.yaml" />
-  </node>
+ <arg name="web_port" default="8088"/>
+ <node pkg="lep_inspection" type="lep_inspection_node.py" name="lep_inspection_node" output="screen">
+  <rosparam command="load" file="$(find lep_inspection)/config/inspection.yaml"/>
+ </node>
+ <node pkg="lep_inspection" type="web_node.py" name="lep_web" output="screen">
+  <param name="port" value="$(arg web_port)"/>
+  <param name="index" value="$(find lep_inspection)/web/index.html"/>
+ </node>
 </launch>

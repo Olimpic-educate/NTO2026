@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.nto.bak
+*.log
+nto/simulation/lep_map.txt
+nto/simulation/world_description.json
+nto/simulation/lep_project/lep_world*.sdf
+nto/simulation/lep_project/world_description.json
+nto/results.json
+build/
+devel/
+install/
+.catkin_tools/
+.vscode/
+.idea/
+.DS_Store
